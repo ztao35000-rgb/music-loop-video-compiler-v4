@@ -90,11 +90,14 @@ def request(method, url, token, **kwargs):
 
 def validate_access(repo, token):
     data = request("GET", f"{API}/repos/{repo}", token).json()
-    if not data.get("fork"):
-        raise RuntimeError("Repository นี้ไม่ใช่ Fork. กรุณากด Fork จาก ztao35000-rgb/music-loop-video-compiler-v4 ไปยังบัญชีของคุณก่อน")
-    parent = (data.get("parent") or {}).get("full_name", "").lower()
-    if parent != "ztao35000-rgb/music-loop-video-compiler-v4":
-        raise RuntimeError("Fork นี้ไม่ได้มาจากโปรเจกต์ต้นฉบับ ztao35000-rgb/music-loop-video-compiler-v4")
+    upstream = "ztao35000-rgb/music-loop-video-compiler-v4"
+    # เจ้าของโปรเจกต์ต้นฉบับใช้ repo ตัวเองได้เลย; คนอื่นต้องใช้ Fork ที่มาจากต้นฉบับ
+    if (data.get("full_name") or repo).lower() != upstream:
+        if not data.get("fork"):
+            raise RuntimeError("Repository นี้ไม่ใช่ Fork. กรุณากด Fork จาก ztao35000-rgb/music-loop-video-compiler-v4 ไปยังบัญชีของคุณก่อน")
+        parent = (data.get("parent") or {}).get("full_name", "").lower()
+        if parent != upstream:
+            raise RuntimeError("Fork นี้ไม่ได้มาจากโปรเจกต์ต้นฉบับ ztao35000-rgb/music-loop-video-compiler-v4")
     branch = data.get("default_branch") or "main"
     workflow = request("GET", f"{API}/repos/{repo}/actions/workflows/render.yml", token).json()
     if workflow.get("state") != "active":
