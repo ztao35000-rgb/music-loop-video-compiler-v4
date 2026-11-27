@@ -311,27 +311,68 @@ def wait_for_run(repo, token, started_at):
         time.sleep(12)
 
 
+def _safe_extract_rendered_zip(payload: bytes, destination: Path) -> list[Path]:
+    """Extract rendered files without allowing zip-slip paths or symlink entries."""
+    import io
+    import shutil
+    import stat
+
+    destination.mkdir(parents=True, exist_ok=True)
+    extracted = []
+    root = destination.resolve()
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                member = Path(info.filename)
+                if member.is_absolute() or not member.parts or any(part in ("", ".", "..") for part in member.parts):
+                    raise RuntimeError(f"พบ path ที่ไม่ปลอดภัยในไฟล์ผลลัพธ์: {info.filename}")
+                mode = (info.external_attr >> 16) & 0xFFFF
+                if stat.S_ISLNK(mode):
+                    raise RuntimeError(f"ไม่อนุญาต symlink ในไฟล์ผลลัพธ์: {info.filename}")
+                target = (root / member).resolve()
+                if target != root and root not in target.parents:
+                    raise RuntimeError(f"พบ path ที่ออกนอกโฟลเดอร์ผลลัพธ์: {info.filename}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, target.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                if target.suffix.lower() == ".mp4" and target.stat().st_size > 0:
+                    extracted.append(target)
+        if not extracted:
+            raise RuntimeError("ถอดรหัสแล้วแต่ไม่พบไฟล์ MP4 ที่สมบูรณ์ใน Artifact")
+        return extracted
+    except Exception:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+
+
 def download_and_decrypt_artifact(repo, token, run_id, key_hex):
+    """Download the Actions artifact, decrypt it, and return MP4 files to this device."""
     data = request("GET", f"{API}/repos/{repo}/actions/runs/{run_id}/artifacts", token).json()
     artifact = next((a for a in data.get("artifacts", [])
                      if a.get("name") == "rendered-videos-encrypted" and not a.get("expired")), None)
     if not artifact:
-        raise RuntimeError("ไม่พบ Artifact rendered-videos-encrypted")
-    response = requests.get(artifact["archive_download_url"], headers=api_headers(token), timeout=300)
+        raise RuntimeError("ไม่พบ Artifact rendered-videos-encrypted — ตรวจสอบว่า Workflow มีขั้น Upload encrypted rendered videos")
+    response = requests.get(artifact["archive_download_url"], headers=api_headers(token), timeout=(30, 900))
     if not response.ok:
         raise RuntimeError(f"ดาวน์โหลด Artifact ไม่สำเร็จ: HTTP {response.status_code}")
     import io
     with zipfile.ZipFile(io.BytesIO(response.content)) as artifact_zip:
-        encrypted_name = next((n for n in artifact_zip.namelist() if n.endswith("rendered-videos.zip.enc")), None)
+        encrypted_name = next((n for n in artifact_zip.namelist()
+                               if n.rsplit("/", 1)[-1] == "rendered-videos.zip.enc"), None)
         if not encrypted_name:
-            raise RuntimeError("Artifact ไม่มีไฟล์วิดีโอที่เข้ารหัส")
+            raise RuntimeError("Artifact ไม่มีไฟล์ rendered-videos.zip.enc")
         encrypted_output = artifact_zip.read(encrypted_name)
     output_zip = decrypt_bytes(encrypted_output, key_hex)
-    out = ROOT / "output"
-    out.mkdir(exist_ok=True)
-    with zipfile.ZipFile(io.BytesIO(output_zip)) as zf:
-        zf.extractall(out)
-    print(f"\nดาวน์โหลดและถอดรหัสวิดีโอสำเร็จ: {out}")
+    out = ROOT / "output" / f"cloud-render-{run_id}"
+    files = _safe_extract_rendered_zip(output_zip, out)
+    print("\n[สำเร็จ] ดาวน์โหลด Artifact และถอดรหัสกลับมายังเครื่องแล้ว")
+    print(f"โฟลเดอร์ผลลัพธ์: {out}")
+    print(f"จำนวนวิดีโอที่ได้รับกลับ: {len(files)}")
+    for file_path in files:
+        print(f"  [MP4] {file_path.relative_to(out)} ({file_path.stat().st_size:,} bytes)")
+    return files
 
 
 def cleanup_release(repo, token, release_id, tag):
@@ -393,8 +434,13 @@ def main():
         workflow_completed = True
         if conclusion != "success":
             raise RuntimeError(f"GitHub Actions ไม่สำเร็จ: {conclusion}. เปิด Log: {run_url}")
-        download_and_decrypt_artifact(repo, token, run_id, key_hex)
-        print("เสร็จสิ้น: Cloud Render สำเร็จ")
+        returned_files = download_and_decrypt_artifact(repo, token, run_id, key_hex)
+        print("\n" + "=" * 58)
+        print("CLOUD RENDER COMPLETE — FILES RETURNED TO THIS DEVICE")
+        print(f"GitHub Actions: {run_url}")
+        print(f"ได้รับไฟล์กลับมาแล้ว {len(returned_files)} ไฟล์")
+        print(f"ตำแหน่ง: {ROOT / 'output' / f'cloud-render-{run_id}'}")
+        print("=" * 58)
         return 0
     except KeyboardInterrupt:
         print("\nยกเลิกการรอจากเครื่องนี้ (Workflow บน GitHub อาจยังทำงานต่อ)")

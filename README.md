@@ -20,6 +20,7 @@ The installer downloads the public source as a template, but each Cloud Render r
 
 - Local rendering on Android/Termux using the V3 rendering engine.
 - Cloud rendering on GitHub Actions for phones with limited CPU/RAM.
+- Automatically downloads the encrypted GitHub Actions artifact after a successful run, decrypts it on the phone, and restores the rendered MP4 files under output/cloud-render-<run-id>/.
 - Thai and multilingual font fallback, looping background video, cover artwork and progress bar inherited from V3.
 - Fine-grained GitHub token is stored locally under `~/.config/music-loop-video-compiler-v4/config.json` with restrictive file permissions.
 - Reset the locally stored key with `python launcher.py reset-key`.

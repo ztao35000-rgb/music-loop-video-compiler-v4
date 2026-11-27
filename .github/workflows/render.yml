@@ -97,3 +97,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+
+      - name: Report returned artifact
+        if: success()
+        run: |
+          echo "## Cloud Render completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Encrypted output artifact: rendered-videos-encrypted" >> "$GITHUB_STEP_SUMMARY"
+          echo "- The Termux launcher downloads, decrypts, and extracts MP4 files into its local output folder." >> "$GITHUB_STEP_SUMMARY"
