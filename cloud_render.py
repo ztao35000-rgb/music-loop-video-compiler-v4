@@ -301,8 +301,16 @@ def wait_for_run(repo, token, started_at):
         raise TimeoutError("ไม่พบ Workflow Run ภายในเวลาที่กำหนด")
     run_id = run["id"]
     print(f"Workflow Run: {run.get('html_url')}")
+    deadline = time.time() + 3 * 3600  # กันค้างไม่รู้จบ: รอสูงสุด 3 ชั่วโมง
     while True:
-        run = request("GET", f"{API}/repos/{repo}/actions/runs/{run_id}", token).json()
+        if time.time() > deadline:
+            raise TimeoutError(f"รอ Workflow เกิน 3 ชั่วโมงแล้ว หยุดรอ (ดูสถานะที่ {run.get('html_url')})")
+        try:
+            run = request("GET", f"{API}/repos/{repo}/actions/runs/{run_id}", token).json()
+        except requests.RequestException as exc:
+            print(f"\n[เน็ตสะดุด] {exc} — ลองใหม่...")
+            time.sleep(12)
+            continue
         status, conclusion = run.get("status"), run.get("conclusion")
         print(f"สถานะ: {status}" + (f" / {conclusion}" if conclusion else ""), end="\r", flush=True)
         if status == "completed":
@@ -347,32 +355,137 @@ def _safe_extract_rendered_zip(payload: bytes, destination: Path) -> list[Path]:
         raise
 
 
+def _fmt_size(n):
+    return f"{n / 1048576:.1f} MB"
+
+
+def _fmt_eta(seconds):
+    seconds = int(max(seconds, 0))
+    return f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def download_artifact_file(repo, token, artifact, dest, retries=10, stall_timeout=30):
+    """Stream the artifact zip to disk with live progress, stall detection and resume."""
+    part = dest.with_name(dest.name + ".part")
+    last_error = None
+    for attempt in range(1, retries + 1):
+        have = part.stat().st_size if part.exists() else 0
+        try:
+            # Short-lived signed URL: ask GitHub for a fresh one on every attempt.
+            redirect = SESSION.get(artifact["archive_download_url"], headers=api_headers(token),
+                                   allow_redirects=False, timeout=30)
+            if redirect.status_code in (301, 302, 303, 307, 308):
+                url = redirect.headers["Location"]
+            else:
+                raise RuntimeError(f"GitHub ไม่ส่งลิงก์ดาวน์โหลดกลับมา: HTTP {redirect.status_code}")
+            headers = {"Range": f"bytes={have}-"} if have else {}
+            if have:
+                print(f"\nดาวน์โหลดต่อจาก {_fmt_size(have)} (ครั้งที่ {attempt}/{retries})")
+            with requests.get(url, headers=headers, stream=True, timeout=(15, stall_timeout)) as resp:
+                if resp.status_code == 416:  # already complete
+                    break
+                if resp.status_code not in (200, 206):
+                    raise RuntimeError(f"HTTP {resp.status_code}")
+                if resp.status_code == 200:
+                    have = 0  # server ignored Range: restart from zero
+                remaining = int(resp.headers.get("Content-Length", 0))
+                total = have + remaining if remaining else artifact.get("size_in_bytes", 0)
+                got, started, last_print = have, time.time(), 0.0
+                with part.open("ab" if have else "wb") as f:
+                    for chunk in resp.iter_content(64 * 1024):
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        got += len(chunk)
+                        now = time.time()
+                        if now - last_print >= 0.5:
+                            last_print = now
+                            speed = (got - have) / max(now - started, 0.001)
+                            pct = f" ({got * 100 // total}%)" if total else ""
+                            eta = f" เหลือ ~{_fmt_eta((total - got) / speed)}" if total and speed > 0 else ""
+                            print(f"\rกำลังรับผลลัพธ์กลับ: {_fmt_size(got)}/{_fmt_size(total)}{pct}"
+                                  f"  {speed / 1024:.0f} KB/s{eta}   ", end="", flush=True)
+                print()
+                if total and got < total:
+                    raise requests.ConnectionError(f"ได้รับไม่ครบ {got}/{total} bytes")
+            break
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError,
+                RuntimeError) as exc:
+            last_error = exc
+            print(f"\n[ดาวน์โหลดสะดุด] {exc}")
+            if attempt < retries:
+                wait = min(5 * attempt, 30)
+                print(f"รอ {wait} วินาทีแล้วลองต่อ...")
+                time.sleep(wait)
+    else:
+        raise RuntimeError(f"ดาวน์โหลดไม่สำเร็จหลังลอง {retries} ครั้ง: {last_error}. "
+                           f"ไฟล์ที่ได้ครึ่งหนึ่งเก็บไว้แล้ว สั่ง `python launcher.py resume` เพื่อโหลดต่อ")
+    part.replace(dest)
+    return dest
+
+
+def _pending_path(run_id):
+    return CONFIG_DIR / f"pending-{run_id}.json"
+
+
+def save_pending(repo, run_id, key_hex, run_url):
+    path = _pending_path(run_id)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(
+        {"repo": repo, "run_id": run_id, "key_hex": key_hex, "run_url": run_url}), encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
 def download_and_decrypt_artifact(repo, token, run_id, key_hex):
-    """Download the Actions artifact, decrypt it, and return MP4 files to this device."""
+    """Download the Actions artifact to disk, decrypt it, and return MP4 files to this device."""
     data = request("GET", f"{API}/repos/{repo}/actions/runs/{run_id}/artifacts", token).json()
     artifact = next((a for a in data.get("artifacts", [])
                      if a.get("name") == "rendered-videos-encrypted" and not a.get("expired")), None)
     if not artifact:
-        raise RuntimeError("ไม่พบ Artifact rendered-videos-encrypted — ตรวจสอบว่า Workflow มีขั้น Upload encrypted rendered videos")
-    response = requests.get(artifact["archive_download_url"], headers=api_headers(token), timeout=(30, 900))
-    if not response.ok:
-        raise RuntimeError(f"ดาวน์โหลด Artifact ไม่สำเร็จ: HTTP {response.status_code}")
-    import io
-    with zipfile.ZipFile(io.BytesIO(response.content)) as artifact_zip:
+        raise RuntimeError("ไม่พบ Artifact rendered-videos-encrypted (อาจหมดอายุแล้ว) — ตรวจสอบว่า Workflow มีขั้น Upload encrypted rendered videos")
+    out_root = ROOT / "output"
+    out_root.mkdir(exist_ok=True)
+    print(f"\nWorkflow เรนเดอร์เสร็จแล้ว กำลังส่งไฟล์กลับมาที่เครื่อง ({_fmt_size(artifact.get('size_in_bytes', 0))})")
+    archive_path = out_root / f".artifact-{run_id}.zip"
+    try:
+        download_artifact_file(repo, token, artifact, archive_path)
+    except KeyboardInterrupt:
+        print("\nหยุดดาวน์โหลดไว้ก่อน — สั่ง `python launcher.py resume` เพื่อโหลดต่อได้ภายหลัง")
+        raise
+    print("ดาวน์โหลดเสร็จ กำลังถอดรหัส...")
+    with zipfile.ZipFile(archive_path) as artifact_zip:
         encrypted_name = next((n for n in artifact_zip.namelist()
                                if n.rsplit("/", 1)[-1] == "rendered-videos.zip.enc"), None)
         if not encrypted_name:
             raise RuntimeError("Artifact ไม่มีไฟล์ rendered-videos.zip.enc")
         encrypted_output = artifact_zip.read(encrypted_name)
     output_zip = decrypt_bytes(encrypted_output, key_hex)
-    out = ROOT / "output" / f"cloud-render-{run_id}"
+    out = out_root / f"cloud-render-{run_id}"
     files = _safe_extract_rendered_zip(output_zip, out)
-    print("\n[สำเร็จ] ดาวน์โหลด Artifact และถอดรหัสกลับมายังเครื่องแล้ว")
+    archive_path.unlink(missing_ok=True)
+    _pending_path(run_id).unlink(missing_ok=True)
+    print("\n[สำเร็จ] ส่งไฟล์กลับมายังเครื่องแล้ว")
     print(f"โฟลเดอร์ผลลัพธ์: {out}")
     print(f"จำนวนวิดีโอที่ได้รับกลับ: {len(files)}")
     for file_path in files:
         print(f"  [MP4] {file_path.relative_to(out)} ({file_path.stat().st_size:,} bytes)")
     return files
+
+
+def resume_download():
+    """Finish a cloud render whose result download was interrupted."""
+    pendings = sorted(CONFIG_DIR.glob("pending-*.json"))
+    if not pendings:
+        print("ไม่มีงานที่ค้างดาวน์โหลด")
+        return 0
+    info = json.loads(pendings[-1].read_text(encoding="utf-8"))
+    cfg = load_config()
+    files = download_and_decrypt_artifact(info["repo"], cfg["token"], info["run_id"], info["key_hex"])
+    print(f"ได้รับไฟล์กลับมาแล้ว {len(files)} ไฟล์")
+    return 0
 
 
 def cleanup_release(repo, token, release_id, tag):
@@ -434,6 +547,7 @@ def main():
         workflow_completed = True
         if conclusion != "success":
             raise RuntimeError(f"GitHub Actions ไม่สำเร็จ: {conclusion}. เปิด Log: {run_url}")
+        save_pending(repo, run_id, key_hex, run_url)  # เก็บคีย์ไว้ในเครื่องจนกว่าไฟล์จะกลับมาครบ
         returned_files = download_and_decrypt_artifact(repo, token, run_id, key_hex)
         print("\n" + "=" * 58)
         print("CLOUD RENDER COMPLETE — FILES RETURNED TO THIS DEVICE")

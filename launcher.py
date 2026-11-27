@@ -35,12 +35,15 @@ def run_cloud():
 
 def main():
     parser = argparse.ArgumentParser(description="Music Loop Video Compiler V4")
-    parser.add_argument("mode", nargs="?", choices=("local", "cloud", "reset-key"))
+    parser.add_argument("mode", nargs="?", choices=("local", "cloud", "reset-key", "resume"))
     args = parser.parse_args()
     if args.mode == "local":
         return run_local()
     if args.mode == "cloud":
         return run_cloud()
+    if args.mode == "resume":
+        from cloud_render import resume_download
+        return resume_download()
     if args.mode == "reset-key":
         from cloud_render import reset_key
         reset_key()
