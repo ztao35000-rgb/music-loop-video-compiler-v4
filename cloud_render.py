@@ -143,6 +143,17 @@ def set_repo_secret(repo, token, name, value):
             json={"encrypted_value": encrypted, "key_id": pub["key_id"]})
 
 
+def preflight_secret_write(repo, token):
+    """Verify Secrets: write before preparing or uploading the user's media."""
+    pub = request("GET", f"{API}/repos/{repo}/actions/secrets/public-key", token).json()
+    name = "V4_PERMISSION_CHECK_" + secrets.token_hex(6).upper()
+    encrypted = libsodium_seal(pub["key"], b"music-loop-v4-permission-check")
+    request("PUT", f"{API}/repos/{repo}/actions/secrets/{name}", token,
+            json={"encrypted_value": encrypted, "key_id": pub["key_id"]})
+    delete_repo_secret(repo, token, name)
+    print("ตรวจสอบผ่าน: Secrets Read and write")
+
+
 def delete_repo_secret(repo, token, name):
     response = SESSION.delete(f"{API}/repos/{repo}/actions/secrets/{name}",
                               headers=api_headers(token), timeout=30)
@@ -245,11 +256,24 @@ def main():
     encrypted_archive = ROOT / "music-loop-input.zip.enc"
     workflow_started = False
     workflow_completed = False
+    secret_created = False
     try:
         cfg = load_config()
         repo, token = cfg["repo"], cfg["token"]
         print(f"ตรวจสอบสิทธิ์ Repository: {repo}")
         branch = validate_access(repo, token)
+        try:
+            preflight_secret_write(repo, token)
+        except Exception as exc:
+            message = str(exc)
+            if "403" in message or "Resource not accessible" in message:
+                raise RuntimeError(
+                    "Token นี้อ่าน Secrets ได้ แต่ไม่มีสิทธิ์เขียน Secrets. "
+                    "กลับไปสร้าง Fine-grained token ใหม่ โดยเลือก Repository permissions > "
+                    "Secrets > Read and write แล้วรัน python launcher.py reset-key "
+                    "ก่อนเปิด Cloud Render อีกครั้ง. รายละเอียดเดิม: " + message
+                ) from exc
+            raise
         source = input(f"โฟลเดอร์ไฟล์ต้นทาง [{ROOT / 'input'}]: ").strip() or str(ROOT / "input")
         archive, count = make_input_zip(source)
         quality = input("ความละเอียด 720p/1080p [720p]: ").strip() or "720p"
@@ -266,6 +290,7 @@ def main():
         secret_name = "INPUT_KEY_" + re.sub(r"[^A-Za-z0-9_]", "_", tag).upper()
         print(f"พบไฟล์สื่อ {count} ไฟล์ กำลังเข้ารหัสและส่งไป GitHub...")
         set_repo_secret(repo, token, secret_name, key_hex)
+        secret_created = True
         release = create_release(repo, token, tag)
         release_id = release["id"]
         upload_release_asset(release, encrypted_archive, token)
@@ -290,7 +315,7 @@ def main():
         archive.unlink(missing_ok=True)
         encrypted_archive.unlink(missing_ok=True)
         safe_to_cleanup = (not workflow_started) or workflow_completed
-        if repo and token and secret_name and safe_to_cleanup:
+        if repo and token and secret_name and secret_created and safe_to_cleanup:
             try:
                 delete_repo_secret(repo, token, secret_name)
             except Exception as cleanup_error:
