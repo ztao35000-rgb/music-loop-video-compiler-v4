@@ -3,6 +3,8 @@
 """GitHub Actions client. Media and results are encrypted for public repositories."""
 
 import base64
+import ctypes
+import ctypes.util
 import getpass
 import json
 import re
@@ -13,7 +15,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
-from nacl.public import PublicKey, SealedBox
 
 from scripts.secure_bundle import encrypt_bytes, decrypt_bytes
 
@@ -115,10 +116,29 @@ def make_input_zip(source_dir):
     return archive, count
 
 
+def libsodium_seal(public_key_b64, message):
+    libname = ctypes.util.find_library("sodium") or "libsodium.so"
+    sodium = ctypes.CDLL(libname)
+    sodium.sodium_init()
+    public_key = base64.b64decode(public_key_b64)
+    if len(public_key) != 32:
+        raise ValueError("GitHub returned an invalid libsodium public key")
+    output = ctypes.create_string_buffer(len(message) + 48)
+    message_buffer = ctypes.create_string_buffer(message, len(message))
+    public_key_buffer = ctypes.create_string_buffer(public_key, len(public_key))
+    sodium.crypto_box_seal.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_void_p
+    ]
+    sodium.crypto_box_seal.restype = ctypes.c_int
+    result = sodium.crypto_box_seal(output, message_buffer, len(message), public_key_buffer)
+    if result != 0:
+        raise RuntimeError("libsodium crypto_box_seal failed")
+    return base64.b64encode(output.raw[:len(message) + 48]).decode("ascii")
+
+
 def set_repo_secret(repo, token, name, value):
     pub = request("GET", f"{API}/repos/{repo}/actions/secrets/public-key", token).json()
-    box = SealedBox(PublicKey(base64.b64decode(pub["key"])))
-    encrypted = base64.b64encode(box.encrypt(value.encode("utf-8"))).decode("ascii")
+    encrypted = libsodium_seal(pub["key"], value.encode("utf-8"))
     request("PUT", f"{API}/repos/{repo}/actions/secrets/{name}", token,
             json={"encrypted_value": encrypted, "key_id": pub["key_id"]})
 
@@ -196,7 +216,8 @@ def download_and_decrypt_artifact(repo, token, run_id, key_hex):
     response = requests.get(artifact["archive_download_url"], headers=api_headers(token), timeout=300)
     if not response.ok:
         raise RuntimeError(f"ดาวน์โหลด Artifact ไม่สำเร็จ: HTTP {response.status_code}")
-    with zipfile.ZipFile(__import__("io").BytesIO(response.content)) as artifact_zip:
+    import io
+    with zipfile.ZipFile(io.BytesIO(response.content)) as artifact_zip:
         encrypted_name = next((n for n in artifact_zip.namelist() if n.endswith("rendered-videos.zip.enc")), None)
         if not encrypted_name:
             raise RuntimeError("Artifact ไม่มีไฟล์วิดีโอที่เข้ารหัส")
@@ -204,7 +225,7 @@ def download_and_decrypt_artifact(repo, token, run_id, key_hex):
     output_zip = decrypt_bytes(encrypted_output, key_hex)
     out = ROOT / "output"
     out.mkdir(exist_ok=True)
-    with zipfile.ZipFile(__import__("io").BytesIO(output_zip)) as zf:
+    with zipfile.ZipFile(io.BytesIO(output_zip)) as zf:
         zf.extractall(out)
     print(f"\nดาวน์โหลดและถอดรหัสวิดีโอสำเร็จ: {out}")
 
@@ -222,7 +243,6 @@ def main():
     release_id = None
     archive = ROOT / "music-loop-input.zip"
     encrypted_archive = ROOT / "music-loop-input.zip.enc"
-    key_hex = None
     workflow_started = False
     workflow_completed = False
     try:

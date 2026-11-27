@@ -2,6 +2,15 @@
 
 Termux + GitHub Actions edition. V4 is a separate project and does not modify the original V1–V3 files.
 
+## Get the project
+
+```bash
+git clone https://github.com/ztao35000-rgb/music-loop-video-compiler-v4.git
+cd music-loop-video-compiler-v4
+```
+
+Fork or clone the project into a repository you own before using Cloud Render; the token must be limited to that repository.
+
 ## Features
 
 - Local rendering on Android/Termux using the V3 rendering engine.
@@ -10,13 +19,14 @@ Termux + GitHub Actions edition. V4 is a separate project and does not modify th
 - Fine-grained GitHub token is stored locally under `~/.config/music-loop-video-compiler-v4/config.json` with restrictive file permissions.
 - Reset the locally stored key with `python launcher.py reset-key`.
 - Cloud input and output bundles are encrypted with AES-256-GCM. The one-time decryption key is sent as a temporary GitHub Actions repository secret, then deleted after the run.
+- GitHub's sealed-box secret encryption is performed with the Termux libsodium library.
 - Temporary encrypted release and its tag are deleted after the run. The encrypted Actions artifact expires after one day.
 
 ## Requirements (Termux)
 
 ```bash
 pkg update
-pkg install python ffmpeg python-cryptography libsodium clang pkg-config -y
+pkg install python ffmpeg python-cryptography libsodium -y
 python -m pip install -r requirements.txt
 python launcher.py
 ```
@@ -33,7 +43,7 @@ python launcher.py
 4. Run `python launcher.py`, choose Cloud Render, and enter `owner/repository` and the token when prompted.
 5. The token is never committed, uploaded as a workflow input, or stored in the project folder. It is saved locally for reuse. Choose Reset GitHub Key to remove the local copy.
 
-If PyNaCl needs to compile on Termux, keep the libsodium/clang/pkg-config packages installed.
+The project uses the system libsodium library directly for GitHub secret encryption; PyNaCl is not required.
 
 The launcher does not create GitHub tokens. Create the fine-grained token yourself and restrict it to this repository. The GitHub token is a credential: never share it or add it to source files.
 
