@@ -1,0 +1,81 @@
+name: Music Loop Cloud Render
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Input release tag created by the Termux launcher"
+        required: true
+        type: string
+      quality:
+        description: "Output resolution"
+        required: true
+        default: "720p"
+        type: choice
+        options:
+          - 720p
+          - 1080p
+      preset:
+        description: "FFmpeg encoding preset"
+        required: true
+        default: "veryfast"
+        type: choice
+        options:
+          - ultrafast
+          - superfast
+          - veryfast
+          - faster
+          - fast
+          - medium
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-render-${{ github.repository }}-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Download input bundle from this repository release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          mkdir -p input
+          gh release download "$RELEASE_TAG" --repo "$GH_REPO" \
+            --pattern "music-loop-input.zip" --dir input --clobber
+          unzip -q input/music-loop-input.zip -d input/media
+
+      - name: Render videos
+        run: |
+          mkdir -p output
+          python scripts/render_engine.py \
+            --input input/media \
+            --output output \
+            --recursive \
+            --quality "${{ inputs.quality }}" \
+            --preset "${{ inputs.preset }}"
+
+      - name: Upload rendered videos
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-videos
+          path: output/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
