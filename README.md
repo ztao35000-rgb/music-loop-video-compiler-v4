@@ -2,14 +2,19 @@
 
 Termux + GitHub Actions edition. V4 is a separate project and does not modify the original V1–V3 files.
 
-## Get the project
+## Use your own GitHub Fork (required for Cloud Render)
 
-```bash
-git clone https://github.com/ztao35000-rgb/music-loop-video-compiler-v4.git
-cd music-loop-video-compiler-v4
-```
+1. Open the source project: https://github.com/ztao35000-rgb/music-loop-video-compiler-v4
+2. Press **Fork** and create a copy under your own GitHub account. The compiler does not create repositories.
+3. In the Fork, open **Actions** and enable workflows if GitHub asks.
+4. Clone your Fork to Termux (replace YOUR_USERNAME with your GitHub username):
 
-Fork or clone the project into a repository you own before using Cloud Render; the token must be limited to that repository.
+    git clone https://github.com/YOUR_USERNAME/music-loop-video-compiler-v4.git
+    cd music-loop-video-compiler-v4
+
+5. Run the compiler. Cloud Render asks for YOUR_USERNAME/music-loop-video-compiler-v4 and a fine-grained token scoped only to that Fork.
+
+The installer downloads the public source as a template, but each Cloud Render release, secret, workflow dispatch, run and artifact is created/read in your Fork. It never creates a GitHub repository for you.
 
 ## Features
 
@@ -34,18 +39,18 @@ python launcher.py
 ## GitHub setup
 
 1. Create a **Fine-grained personal access token** in GitHub.
-2. Select **Only select repositories** and choose only this V4 repository.
+2. Select **Only select repositories** and choose only your Fork (YOUR_USERNAME/music-loop-video-compiler-v4).
 3. Grant repository permissions:
    - **Contents: Read and write** (temporary encrypted release asset)
    - **Actions: Read and write** (workflow dispatch and artifact access)
    - **Secrets: Read and write** (temporary one-time encryption key)
    - Metadata is granted read-only automatically.
-4. Run `python launcher.py`, choose Cloud Render, and enter `owner/repository` and the token when prompted.
+4. Run `python launcher.py`, choose Cloud Render, and enter your Fork owner/repository and token when prompted.
 5. The token is never committed, uploaded as a workflow input, or stored in the project folder. It is saved locally for reuse. Choose Reset GitHub Key to remove the local copy.
 
 The project uses the system libsodium library directly for GitHub secret encryption; PyNaCl is not required.
 
-The launcher does not create GitHub tokens. Create the fine-grained token yourself and restrict it to this repository. The GitHub token is a credential: never share it or add it to source files.
+The launcher does not create GitHub repositories or tokens. Fork the source project first, then create the fine-grained token and restrict it to your Fork. The GitHub token is a credential: never share it or add it to source files.
 
 ## Input file naming
 

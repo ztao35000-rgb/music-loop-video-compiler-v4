@@ -61,9 +61,11 @@ def load_config():
                 return data
         except Exception:
             pass
-    print("\n--- GitHub Project Setup ---")
-    print("ใส่ Repository ของโปรเจกต์ เช่น username/music-loop-video-compiler-v4")
-    repo = input("GitHub Repository: ").strip().strip("/")
+    print("\n--- GitHub Fork Setup ---")
+    print("ขั้นแรกต้อง Fork โปรเจกต์ต้นฉบับเข้าบัญชี GitHub ของคุณก่อน")
+    print("ต้นฉบับ: ztao35000-rgb/music-loop-video-compiler-v4")
+    print("จากนั้นใส่ชื่อ Fork ของคุณ เช่น yourname/music-loop-video-compiler-v4")
+    repo = input("GitHub Fork Repository (owner/repository): ").strip().strip("/")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("รูปแบบ Repository ไม่ถูกต้อง")
     print("\nวาง Fine-grained Personal Access Token ที่จำกัดสิทธิ์เฉพาะ Repository นี้")
@@ -88,8 +90,15 @@ def request(method, url, token, **kwargs):
 
 def validate_access(repo, token):
     data = request("GET", f"{API}/repos/{repo}", token).json()
+    if not data.get("fork"):
+        raise RuntimeError("Repository นี้ไม่ใช่ Fork. กรุณากด Fork จาก ztao35000-rgb/music-loop-video-compiler-v4 ไปยังบัญชีของคุณก่อน")
+    parent = (data.get("parent") or {}).get("full_name", "").lower()
+    if parent != "ztao35000-rgb/music-loop-video-compiler-v4":
+        raise RuntimeError("Fork นี้ไม่ได้มาจากโปรเจกต์ต้นฉบับ ztao35000-rgb/music-loop-video-compiler-v4")
     branch = data.get("default_branch") or "main"
-    request("GET", f"{API}/repos/{repo}/actions/workflows/render.yml", token)
+    workflow = request("GET", f"{API}/repos/{repo}/actions/workflows/render.yml", token).json()
+    if workflow.get("state") != "active":
+        raise RuntimeError("GitHub Actions ของ Fork ยังไม่เปิดใช้งาน: เข้า Repository > Actions แล้วกด Enable Actions ก่อน")
     request("GET", f"{API}/repos/{repo}/actions/secrets/public-key", token)
     return branch
 
@@ -211,13 +220,46 @@ def create_release(repo, token, tag):
 
 
 def upload_release_asset(release, archive, token):
+    """Upload encrypted bundle with retries for unstable mobile connections."""
     upload_url = release["upload_url"].split("{", 1)[0] + "?name=music-loop-input.zip.enc"
     headers = api_headers(token)
     headers["Content-Type"] = "application/octet-stream"
-    with archive.open("rb") as f:
-        response = requests.post(upload_url, headers=headers, data=f, timeout=600)
-    if not response.ok:
-        raise RuntimeError(f"อัปโหลดไฟล์เข้ารหัสไม่สำเร็จ ({response.status_code}): {response.text[:400]}")
+    headers["Content-Length"] = str(archive.stat().st_size)
+    size_mb = archive.stat().st_size / (1024 * 1024)
+    last_error = None
+    def uploaded_asset_exists():
+        try:
+            assets = request("GET", release["assets_url"], token).json()
+            return any(a.get("name") == "music-loop-input.zip.enc"
+                       and a.get("size") == archive.stat().st_size
+                       for a in assets)
+        except Exception:
+            return False
+    for attempt in range(1, 5):
+        try:
+            print(f"อัปโหลดไฟล์เข้ารหัส {size_mb:.1f} MB (ครั้งที่ {attempt}/4)...")
+            with archive.open("rb") as f:
+                response = requests.post(upload_url, headers=headers, data=f, timeout=(30, 900))
+            if response.ok:
+                print("อัปโหลดไฟล์สำเร็จ")
+                return
+            if response.status_code == 422 and uploaded_asset_exists():
+                print("ตรวจพบไฟล์ที่อัปโหลดสำเร็จแล้ว แม้การตอบกลับครั้งก่อนขาดหาย")
+                return
+            detail = response.text[:400]
+            if response.status_code not in (408, 429, 500, 502, 503, 504):
+                raise RuntimeError(f"อัปโหลดไฟล์เข้ารหัสไม่สำเร็จ ({response.status_code}): {detail}")
+            last_error = RuntimeError(f"HTTP {response.status_code}: {detail}")
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            last_error = exc
+            if uploaded_asset_exists():
+                print("ตรวจพบไฟล์บน GitHub แล้ว แม้การตอบกลับการอัปโหลดขาดหาย")
+                return
+        if attempt < 4:
+            wait = min(8 * attempt, 30)
+            print(f"การเชื่อมต่อขาดระหว่างส่งไฟล์ จะเริ่มส่งใหม่ทั้งไฟล์ใน {wait} วินาที...")
+            time.sleep(wait)
+    raise RuntimeError(f"อัปโหลดไฟล์ไม่สำเร็จหลังลอง 4 ครั้ง: {last_error}. ไฟล์ต้นฉบับในมือถือยังไม่ถูกลบ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่")
 
 
 def dispatch(repo, token, tag, secret_name, quality, preset, branch):
