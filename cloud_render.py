@@ -94,6 +94,45 @@ def validate_access(repo, token):
     return branch
 
 
+def connect_and_validate():
+    """Validate saved GitHub credentials and let the user edit/retry/cancel."""
+    cfg = load_config()
+    repo, token = cfg["repo"], cfg["token"]
+    while True:
+        print(f"\\nกำลังตรวจสอบ GitHub Key และ Repository: {repo}")
+        try:
+            branch = validate_access(repo, token)
+            return repo, token, branch
+        except Exception as exc:
+            message = str(exc)
+            is_auth = "401" in message or "Bad credentials" in message
+            is_permission = "403" in message or "Resource not accessible" in message
+            print(f"\\n[เชื่อมต่อไม่สำเร็จ] {message}")
+            if is_auth:
+                print("Token นี้ไม่ถูกต้อง หมดอายุ หรือถูกเพิกถอน")
+            elif is_permission:
+                print("Token ใช้งานได้บางส่วน แต่สิทธิ์ Repository/Actions/Secrets ยังไม่ครบ")
+            else:
+                print("ตรวจสอบอินเทอร์เน็ต ชื่อ Repository และการตั้งค่า GitHub")
+            print("\\nเลือกการดำเนินการ:")
+            print("  [1] Edit GitHub Key (ใส่ Token ใหม่)")
+            print("  [2] Retry (ตรวจสอบอีกครั้ง)")
+            print("  [0] Cancel (กลับออกโดยไม่ลบค่าที่บันทึก)")
+            choice = input("เลือก [ค่าเริ่มต้น: 1]: ").strip() or "1"
+            if choice == "1":
+                new_token = getpass.getpass("GitHub Key ใหม่ (ไม่แสดงบนหน้าจอ): ").strip()
+                if not new_token:
+                    print("ไม่ได้ใส่ Token — ยังเก็บค่าเดิมไว้")
+                    continue
+                token = new_token
+                save_config({"repo": repo, "token": token})
+                print("บันทึก GitHub Key ใหม่แล้ว กำลังตรวจสอบ...")
+            elif choice == "2":
+                continue
+            else:
+                raise KeyboardInterrupt
+
+
 def make_input_zip(source_dir):
     source = Path(source_dir).expanduser().resolve()
     if not source.is_dir():
@@ -258,20 +297,18 @@ def main():
     workflow_completed = False
     secret_created = False
     try:
-        cfg = load_config()
-        repo, token = cfg["repo"], cfg["token"]
-        print(f"ตรวจสอบสิทธิ์ Repository: {repo}")
-        branch = validate_access(repo, token)
+        repo, token, branch = connect_and_validate()
+        print(f"ตรวจสอบสิทธิ์ Repository ผ่าน: {repo}")
         try:
             preflight_secret_write(repo, token)
         except Exception as exc:
             message = str(exc)
             if "403" in message or "Resource not accessible" in message:
                 raise RuntimeError(
-                    "Token นี้อ่าน Secrets ได้ แต่ไม่มีสิทธิ์เขียน Secrets. "
-                    "กลับไปสร้าง Fine-grained token ใหม่ โดยเลือก Repository permissions > "
-                    "Secrets > Read and write แล้วรัน python launcher.py reset-key "
-                    "ก่อนเปิด Cloud Render อีกครั้ง. รายละเอียดเดิม: " + message
+                    "Token ไม่มีสิทธิ์เขียน Repository Secrets. ตรวจสอบ Fine-grained token "
+                    "ว่าเลือก Repository music-loop-video-compiler-v4 และตั้ง "
+                    "Repository permissions > Secrets เป็น Read and write. "
+                    "หากแก้ Token แล้วเลือก Edit GitHub Key ได้ทันที. รายละเอียดเดิม: " + message
                 ) from exc
             raise
         source = input(f"โฟลเดอร์ไฟล์ต้นทาง [{ROOT / 'input'}]: ").strip() or str(ROOT / "input")
