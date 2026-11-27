@@ -123,19 +123,28 @@ def connect_and_validate():
                 print("Token ใช้งานได้บางส่วน แต่สิทธิ์ Repository/Actions/Secrets ยังไม่ครบ")
             else:
                 print("ตรวจสอบอินเทอร์เน็ต ชื่อ Repository และการตั้งค่า GitHub")
-            print("\\nเลือกการดำเนินการ:")
+            print("\nเลือกการดำเนินการ:")
             print("  [1] Edit GitHub Key (ใส่ Token ใหม่)")
             print("  [2] Retry (ตรวจสอบอีกครั้ง)")
+            print("  [3] Change Fork Repository (เปลี่ยนไปใช้ Fork ของคุณ)")
+            print("  [4] Edit both (เปลี่ยนทั้ง Repository และ Token)")
             print("  [0] Cancel (กลับออกโดยไม่ลบค่าที่บันทึก)")
             choice = input("เลือก [ค่าเริ่มต้น: 1]: ").strip() or "1"
-            if choice == "1":
+            if choice in ("1", "4"):
                 new_token = getpass.getpass("GitHub Key ใหม่ (ไม่แสดงบนหน้าจอ): ").strip()
                 if not new_token:
                     print("ไม่ได้ใส่ Token — ยังเก็บค่าเดิมไว้")
                     continue
                 token = new_token
+            if choice in ("3", "4"):
+                new_repo = input("GitHub Fork Repository ใหม่ (owner/music-loop-video-compiler-v4): ").strip().strip("/")
+                if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", new_repo):
+                    print("รูปแบบ Repository ไม่ถูกต้อง — ยังเก็บค่าเดิมไว้")
+                    continue
+                repo = new_repo
+            if choice in ("1", "3", "4"):
                 save_config({"repo": repo, "token": token})
-                print("บันทึก GitHub Key ใหม่แล้ว กำลังตรวจสอบ...")
+                print("บันทึกการตั้งค่าแล้ว กำลังตรวจสอบ...")
             elif choice == "2":
                 continue
             else:
