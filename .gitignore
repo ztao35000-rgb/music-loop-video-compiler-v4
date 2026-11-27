@@ -22,3 +22,8 @@ output/*
 *.jpg
 *.jpeg
 *.webp
+
+music-loop-input.zip
+music-loop-input.zip.enc
+rendered-videos.zip
+rendered-videos.zip.enc

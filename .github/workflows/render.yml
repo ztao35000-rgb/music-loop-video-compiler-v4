@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Input release tag created by the Termux launcher"
+        description: "Temporary encrypted input release tag"
+        required: true
+        type: string
+      secret_name:
+        description: "One-time decryption secret name"
         required: true
         type: string
       quality:
@@ -32,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-render-${{ github.repository }}-${{ inputs.release_tag }}
+  group: cloud-render-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -50,7 +54,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
-      - name: Download input bundle from this repository release
+      - name: Download encrypted input bundle
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -58,7 +62,14 @@ jobs:
         run: |
           mkdir -p input
           gh release download "$RELEASE_TAG" --repo "$GH_REPO" \
-            --pattern "music-loop-input.zip" --dir input --clobber
+            --pattern "music-loop-input.zip.enc" --dir input --clobber
+
+      - name: Decrypt input bundle
+        env:
+          INPUT_ARCHIVE_KEY: ${{ secrets[inputs.secret_name] }}
+        run: |
+          python scripts/secure_bundle.py decrypt-file \
+            input/music-loop-input.zip.enc input/music-loop-input.zip "$INPUT_ARCHIVE_KEY"
           unzip -q input/music-loop-input.zip -d input/media
 
       - name: Render videos
@@ -71,11 +82,18 @@ jobs:
             --quality "${{ inputs.quality }}" \
             --preset "${{ inputs.preset }}"
 
-      - name: Upload rendered videos
+      - name: Encrypt rendered output
+        env:
+          INPUT_ARCHIVE_KEY: ${{ secrets[inputs.secret_name] }}
+        run: |
+          python scripts/secure_bundle.py encrypt-dir \
+            output output/rendered-videos.zip.enc
+
+      - name: Upload encrypted rendered videos
         uses: actions/upload-artifact@v4
         with:
-          name: rendered-videos
-          path: output/
+          name: rendered-videos-encrypted
+          path: output/rendered-videos.zip.enc
           if-no-files-found: error
-          compression-level: 1
-          retention-days: 7
+          compression-level: 0
+          retention-days: 1

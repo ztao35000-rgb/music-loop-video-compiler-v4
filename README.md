@@ -6,33 +6,36 @@ Termux + GitHub Actions edition. V4 is a separate project and does not modify th
 
 - Local rendering on Android/Termux using the V3 rendering engine.
 - Cloud rendering on GitHub Actions for phones with limited CPU/RAM.
-- Thai and multilingual font fallback, looping background video, cover artwork and progress bar are inherited from the V3 engine.
-- GitHub Fine-grained Personal Access Token is stored locally under `~/.config/music-loop-video-compiler-v4/config.json` with restrictive file permissions.
+- Thai and multilingual font fallback, looping background video, cover artwork and progress bar inherited from V3.
+- Fine-grained GitHub token is stored locally under `~/.config/music-loop-video-compiler-v4/config.json` with restrictive file permissions.
 - Reset the locally stored key with `python launcher.py reset-key`.
-- Input media is uploaded as a temporary prerelease asset; rendered MP4 files are returned as a GitHub Actions artifact and downloaded to `output/`.
+- Cloud input and output bundles are encrypted with AES-256-GCM. The one-time decryption key is sent as a temporary GitHub Actions repository secret, then deleted after the run.
+- Temporary encrypted release and its tag are deleted after the run. The encrypted Actions artifact expires after one day.
 
 ## Requirements (Termux)
 
 ```bash
 pkg update
-pkg install python ffmpeg -y
+pkg install python ffmpeg python-cryptography libsodium clang pkg-config -y
 python -m pip install -r requirements.txt
 python launcher.py
 ```
 
 ## GitHub setup
 
-1. Create a **public** repository for this project and push the complete V4 folder to its default branch.
-2. In GitHub, create a **Fine-grained personal access token**.
-3. Select **Only select repositories** and choose only this V4 repository.
-4. Grant repository permissions:
-   - **Contents: Read and write** (temporary release input asset)
-   - **Actions: Read and write** (dispatch workflow and download artifacts)
+1. Create a **Fine-grained personal access token** in GitHub.
+2. Select **Only select repositories** and choose only this V4 repository.
+3. Grant repository permissions:
+   - **Contents: Read and write** (temporary encrypted release asset)
+   - **Actions: Read and write** (workflow dispatch and artifact access)
+   - **Secrets: Read and write** (temporary one-time encryption key)
    - Metadata is granted read-only automatically.
-5. Run `python launcher.py`, choose Cloud Render, and enter `owner/repository` and the token when prompted.
-6. The token is never written into the project folder, committed, or sent as a workflow input. It is saved locally for reuse. Choose Reset GitHub Key to remove the local copy.
+4. Run `python launcher.py`, choose Cloud Render, and enter `owner/repository` and the token when prompted.
+5. The token is never committed, uploaded as a workflow input, or stored in the project folder. It is saved locally for reuse. Choose Reset GitHub Key to remove the local copy.
 
-The launcher does not create or mint GitHub tokens. Create the fine-grained token in GitHub yourself and keep it private.
+If PyNaCl needs to compile on Termux, keep the libsodium/clang/pkg-config packages installed.
+
+The launcher does not create GitHub tokens. Create the fine-grained token yourself and restrict it to this repository. The GitHub token is a credential: never share it or add it to source files.
 
 ## Input file naming
 
@@ -50,7 +53,7 @@ The scanner supports recursive folders and the formats handled by the V3 engine.
 - Cloud: `python launcher.py cloud`
 - Reset local key: `python launcher.py reset-key`
 
-Cloud rendering runs on GitHub-hosted Ubuntu runners. GitHub Actions usage limits and artifact retention apply. Do not upload media you do not have permission to use.
+Cloud rendering runs on GitHub-hosted Ubuntu runners. GitHub Actions usage limits apply. Cloud input and output are encrypted while stored as public-repository release/artifact files, but repository workflow logs and GitHub account access should still be protected. Do not upload media you do not have permission to use.
 
 ## License
 
